@@ -6,12 +6,21 @@ pub struct Settings {
     pub repeat_seconds: u32,
     pub transparent: bool,
     pub mode: Mode,
+    pub direction: Direction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Write,
     Random,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    TopLeft,
+    BottomLeft,
+    TopRight,
+    BottomRight,
 }
 
 impl Default for Settings {
@@ -21,6 +30,7 @@ impl Default for Settings {
             repeat_seconds: 60,
             transparent: false,
             mode: Mode::Write,
+            direction: Direction::TopLeft,
         }
     }
 }
@@ -89,6 +99,13 @@ fn parse(text: &str) -> Settings {
                 "random" => settings.mode = Mode::Random,
                 _ => {}
             },
+            "direction" => match value.trim() {
+                "top_left" => settings.direction = Direction::TopLeft,
+                "bottom_left" => settings.direction = Direction::BottomLeft,
+                "top_right" => settings.direction = Direction::TopRight,
+                "bottom_right" => settings.direction = Direction::BottomRight,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -97,13 +114,19 @@ fn parse(text: &str) -> Settings {
 
 fn serialize(settings: Settings) -> String {
     format!(
-        "idle_minutes={}\nrepeat_seconds={}\ntransparent={}\nmode={}\n",
+        "idle_minutes={}\nrepeat_seconds={}\ntransparent={}\nmode={}\ndirection={}\n",
         settings.idle_minutes,
         settings.repeat_seconds,
         settings.transparent,
         match settings.mode {
             Mode::Write => "write",
             Mode::Random => "random",
+        },
+        match settings.direction {
+            Direction::TopLeft => "top_left",
+            Direction::BottomLeft => "bottom_left",
+            Direction::TopRight => "top_right",
+            Direction::BottomRight => "bottom_right",
         }
     )
 }
@@ -120,12 +143,26 @@ mod tests {
 
     #[test]
     fn valid_values_round_trip_through_text() {
-        let settings = Settings {
-            idle_minutes: 10,
-            repeat_seconds: 300,
-            transparent: true,
-            mode: Mode::Random,
-        };
-        assert_eq!(parse(&serialize(settings)), settings);
+        for direction in [
+            Direction::TopLeft,
+            Direction::BottomLeft,
+            Direction::TopRight,
+            Direction::BottomRight,
+        ] {
+            let settings = Settings {
+                idle_minutes: 10,
+                repeat_seconds: 300,
+                transparent: true,
+                mode: Mode::Random,
+                direction,
+            };
+            assert_eq!(parse(&serialize(settings)), settings);
+        }
+    }
+
+    #[test]
+    fn old_settings_keep_the_default_direction() {
+        let settings = parse("mode=random\n");
+        assert_eq!(settings.direction, Direction::TopLeft);
     }
 }
