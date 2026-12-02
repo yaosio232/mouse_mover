@@ -6,7 +6,7 @@ use azu_sanpo::{
     build_azki_path, cancel_worker, center_path, countdown_seconds, is_physical_keyboard,
     is_physical_mouse, replace_worker_cancel, ActivityState, Bounds, Status, WorkerCancel,
 };
-use settings::{Mode, Settings};
+use settings::{Direction, Mode, Settings};
 use std::{
     cell::RefCell,
     sync::{
@@ -62,6 +62,13 @@ const REPEAT_300: i32 = 500;
 const MODE_WRITE: i32 = 601;
 const MODE_RANDOM: i32 = 602;
 const SETTINGS_TRANSPARENT: i32 = 603;
+const RANDOM_TOP_LEFT: i32 = 604;
+const RANDOM_BOTTOM_LEFT: i32 = 605;
+const RANDOM_TOP_RIGHT: i32 = 606;
+const RANDOM_BOTTOM_RIGHT: i32 = 607;
+const RANDOM_MOVE_STEPS: i32 = 24;
+const RANDOM_MOVE_DELAY_MIN_MS: u64 = 28;
+const RANDOM_MOVE_DELAY_MAX_MS: u64 = 35;
 const TRANSPARENCY_KEY: u32 = 1 | (1 << 8) | (1 << 16);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -227,6 +234,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         | MODE_WRITE
                         | MODE_RANDOM
                         | SETTINGS_TRANSPARENT
+                        | RANDOM_TOP_LEFT
+                        | RANDOM_BOTTOM_LEFT
+                        | RANDOM_TOP_RIGHT
+                        | RANDOM_BOTTOM_RIGHT
                 ) {
                     apply_settings_command(id);
                 } else if id == 103
@@ -714,8 +725,14 @@ unsafe fn show_settings_menu(hwnd: HWND) {
         let mode = CreatePopupMenu();
         let idle = CreatePopupMenu();
         let repeat = CreatePopupMenu();
-        if menu.is_null() || mode.is_null() || idle.is_null() || repeat.is_null() {
-            for handle in [menu, mode, idle, repeat] {
+        let direction = CreatePopupMenu();
+        if menu.is_null()
+            || mode.is_null()
+            || idle.is_null()
+            || repeat.is_null()
+            || direction.is_null()
+        {
+            for handle in [menu, mode, idle, repeat, direction] {
                 if !handle.is_null() {
                     DestroyMenu(handle);
                 }
@@ -727,12 +744,7 @@ unsafe fn show_settings_menu(hwnd: HWND) {
             AppendMenuW(menu, flags, id as usize, wide(label).as_ptr());
         };
         add(mode, MODE_WRITE, "寫字", settings.mode == Mode::Write);
-        add(
-            mode,
-            MODE_RANDOM,
-            "隨機滑動後點中心",
-            settings.mode == Mode::Random,
-        );
+        add(mode, MODE_RANDOM, "隨機滑動", settings.mode == Mode::Random);
         add(idle, IDLE_1, "1 分鐘", settings.idle_minutes == 1);
         add(idle, IDLE_3, "3 分鐘", settings.idle_minutes == 3);
         add(idle, IDLE_5, "5 分鐘", settings.idle_minutes == 5);
@@ -741,6 +753,30 @@ unsafe fn show_settings_menu(hwnd: HWND) {
         add(repeat, REPEAT_60, "1 分鐘", settings.repeat_seconds == 60);
         add(repeat, REPEAT_120, "2 分鐘", settings.repeat_seconds == 120);
         add(repeat, REPEAT_300, "5 分鐘", settings.repeat_seconds == 300);
+        add(
+            direction,
+            RANDOM_TOP_LEFT,
+            "左上",
+            settings.direction == Direction::TopLeft,
+        );
+        add(
+            direction,
+            RANDOM_BOTTOM_LEFT,
+            "左下",
+            settings.direction == Direction::BottomLeft,
+        );
+        add(
+            direction,
+            RANDOM_TOP_RIGHT,
+            "右上",
+            settings.direction == Direction::TopRight,
+        );
+        add(
+            direction,
+            RANDOM_BOTTOM_RIGHT,
+            "右下",
+            settings.direction == Direction::BottomRight,
+        );
         AppendMenuW(menu, MF_POPUP, mode as usize, wide("移動模式").as_ptr());
         AppendMenuW(
             menu,
@@ -749,6 +785,12 @@ unsafe fn show_settings_menu(hwnd: HWND) {
             wide("開始前閒置時間").as_ptr(),
         );
         AppendMenuW(menu, MF_POPUP, repeat as usize, wide("每輪間隔").as_ptr());
+        AppendMenuW(
+            menu,
+            MF_POPUP,
+            direction as usize,
+            wide("隨機滑動方向").as_ptr(),
+        );
         add(menu, SETTINGS_TRANSPARENT, "透明背景", settings.transparent);
         let mut rect = RECT::default();
         if let Some(ui) = UI {
@@ -785,6 +827,10 @@ unsafe fn apply_settings_command(id: i32) {
         MODE_WRITE => settings.mode = Mode::Write,
         MODE_RANDOM => settings.mode = Mode::Random,
         SETTINGS_TRANSPARENT => settings.transparent = unsafe { BACKGROUND_TRANSPARENT },
+        RANDOM_TOP_LEFT => settings.direction = Direction::TopLeft,
+        RANDOM_BOTTOM_LEFT => settings.direction = Direction::BottomLeft,
+        RANDOM_TOP_RIGHT => settings.direction = Direction::TopRight,
+        RANDOM_BOTTOM_RIGHT => settings.direction = Direction::BottomRight,
         _ => return,
     }
     let changed_idle = matches!(id, IDLE_1 | IDLE_3 | IDLE_5 | IDLE_10);
@@ -1831,11 +1877,11 @@ unsafe fn start_movement() {
                         y: cursor.y,
                     };
                     let mut path = Vec::new();
-                    for target in random_targets(bounds, &mut seed) {
-                        for step in 1..=16 {
+                    for target in random_targets(bounds, settings.direction, &mut seed) {
+                        for step in 1..=RANDOM_MOVE_STEPS {
                             path.push(azu_sanpo::Point {
-                                x: from.x + (target.x - from.x) * step / 16,
-                                y: from.y + (target.y - from.y) * step / 16,
+                                x: from.x + (target.x - from.x) * step / RANDOM_MOVE_STEPS,
+                                y: from.y + (target.y - from.y) * step / RANDOM_MOVE_STEPS,
                             });
                         }
                         from = target;
@@ -1856,7 +1902,13 @@ unsafe fn start_movement() {
                     }
                     break;
                 }
-                sleep_cancelable(Duration::from_millis(12 + (rng(&mut seed) % 5)), &cancel);
+                let delay = if settings.mode == Mode::Random {
+                    RANDOM_MOVE_DELAY_MIN_MS
+                        + rng(&mut seed) % (RANDOM_MOVE_DELAY_MAX_MS - RANDOM_MOVE_DELAY_MIN_MS + 1)
+                } else {
+                    12 + rng(&mut seed) % 5
+                };
+                sleep_cancelable(Duration::from_millis(delay), &cancel);
             }
             if cancel.load(Ordering::SeqCst) {
                 break;
@@ -1904,22 +1956,40 @@ unsafe fn start_movement() {
         }
     });
 }
-fn random_targets(bounds: Bounds, seed: &mut u64) -> Vec<azu_sanpo::Point> {
+fn random_targets(bounds: Bounds, direction: Direction, seed: &mut u64) -> Vec<azu_sanpo::Point> {
     let mut targets = Vec::new();
-    let inset_x = bounds.width / 10;
-    let inset_y = bounds.height / 10;
-    let span_x = (bounds.width - inset_x * 2).max(1) as u64;
-    let span_y = (bounds.height - inset_y * 2).max(1) as u64;
+    let half_x = (bounds.width / 10).max(1);
+    let half_y = (bounds.height / 10).max(1);
+    let (center_x, center_y) = match direction {
+        Direction::TopLeft => (
+            bounds.left + bounds.width / 4,
+            bounds.top + bounds.height / 4,
+        ),
+        Direction::BottomLeft => (
+            bounds.left + bounds.width / 4,
+            bounds.top + 3 * bounds.height / 4,
+        ),
+        Direction::TopRight => (
+            bounds.left + 3 * bounds.width / 4,
+            bounds.top + bounds.height / 4,
+        ),
+        Direction::BottomRight => (
+            bounds.left + 3 * bounds.width / 4,
+            bounds.top + 3 * bounds.height / 4,
+        ),
+    };
+    let left = (center_x - half_x).max(bounds.left);
+    let top = (center_y - half_y).max(bounds.top);
+    let right = (center_x + half_x).min(bounds.left + bounds.width);
+    let bottom = (center_y + half_y).min(bounds.top + bounds.height);
+    let span_x = (right - left).max(1) as u64;
+    let span_y = (bottom - top).max(1) as u64;
     for _ in 0..3 + rng(seed) % 3 {
         targets.push(azu_sanpo::Point {
-            x: bounds.left + inset_x + (rng(seed) % span_x) as i32,
-            y: bounds.top + inset_y + (rng(seed) % span_y) as i32,
+            x: left + (rng(seed) % span_x) as i32,
+            y: top + (rng(seed) % span_y) as i32,
         });
     }
-    targets.push(azu_sanpo::Point {
-        x: bounds.left + bounds.width / 2,
-        y: bounds.top + bounds.height / 2,
-    });
     targets
 }
 fn rng(seed: &mut u64) -> u64 {
@@ -2121,7 +2191,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn random_mode_visits_three_to_five_points_then_screen_center() {
+    fn random_mode_keeps_small_targets_in_the_selected_screen_quadrant() {
         let bounds = Bounds {
             left: 0,
             top: 0,
@@ -2130,18 +2200,38 @@ mod tests {
         };
         let mut seed = 1;
         for _ in 0..100 {
-            let targets = random_targets(bounds, &mut seed);
-            assert!((4..=6).contains(&targets.len()));
-            assert_eq!(
-                *targets.last().unwrap(),
-                azu_sanpo::Point { x: 960, y: 540 }
-            );
-            for point in &targets[..targets.len() - 1] {
-                assert!((192..1728).contains(&point.x));
-                assert!((108..972).contains(&point.y));
+            let targets = random_targets(bounds, Direction::BottomRight, &mut seed);
+            assert!((3..=5).contains(&targets.len()));
+            for point in targets {
+                assert!((1248..1632).contains(&point.x));
+                assert!((702..918).contains(&point.y));
             }
         }
     }
+
+    #[test]
+    fn random_targets_use_full_screen_quadrants_with_nonzero_origin() {
+        let bounds = Bounds {
+            left: 100,
+            top: 50,
+            width: 1920,
+            height: 1080,
+        };
+        let directions = [
+            (Direction::TopLeft, 388..772, 212..428),
+            (Direction::BottomLeft, 388..772, 752..968),
+            (Direction::TopRight, 1348..1732, 212..428),
+            (Direction::BottomRight, 1348..1732, 752..968),
+        ];
+        let mut seed = 17;
+        for (direction, x_range, y_range) in directions {
+            for point in random_targets(bounds, direction, &mut seed) {
+                assert!(x_range.contains(&point.x));
+                assert!(y_range.contains(&point.y));
+            }
+        }
+    }
+
     use std::sync::atomic::AtomicUsize;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, GetPixel, ReleaseDC,

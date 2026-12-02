@@ -16,14 +16,98 @@ public static class NativeUiCheck {
     [DllImport("user32.dll")] public static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint points);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
-    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
-    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr ReadText(IntPtr hwnd, uint msg, IntPtr size, StringBuilder text);
-    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr WriteText(IntPtr hwnd, uint msg, IntPtr w, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] static extern IntPtr ReadTextTimeout(IntPtr hwnd, uint msg, IntPtr size, StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] static extern IntPtr WriteTextTimeout(IntPtr hwnd, uint msg, IntPtr w, string text, uint flags, uint timeout, out IntPtr result);
+    const uint AbortIfHung = 2, MessageTimeoutMs = 3000;
+    static IntPtr MessageResult(IntPtr sent, IntPtr result, uint msg) {
+        if (sent == IntPtr.Zero) throw new InvalidOperationException("Native UI message 0x" + msg.ToString("X") + " failed or timed out");
+        return result;
+    }
+    public static IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l) {
+        IntPtr result;
+        return MessageResult(SendMessageTimeout(hwnd,msg,w,l,AbortIfHung,MessageTimeoutMs,out result),result,msg);
+    }
+    public static IntPtr ReadText(IntPtr hwnd, uint msg, IntPtr size, StringBuilder text) {
+        IntPtr result;
+        return MessageResult(ReadTextTimeout(hwnd,msg,size,text,AbortIfHung,MessageTimeoutMs,out result),result,msg);
+    }
+    public static IntPtr WriteText(IntPtr hwnd, uint msg, IntPtr w, string text) {
+        IntPtr result;
+        return MessageResult(WriteTextTimeout(hwnd,msg,w,text,AbortIfHung,MessageTimeoutMs,out result),result,msg);
+    }
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr menu, int position);
+    [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr menu, int position);
+    [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
 }
 '@
 function Require([bool]$Condition, [string]$Message) { if (!$Condition) { throw $Message } }
+function Wait-Ui([scriptblock]$Condition, [string]$Message, [int]$TimeoutMs = 5000) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (& $Condition) { return }
+        Start-Sleep -Milliseconds 25
+    } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
+    throw $Message
+}
+function Get-AppWindow([Diagnostics.Process]$App) {
+    Wait-Ui {
+        $App.Refresh()
+        if ($App.HasExited) { throw "App exited before showing a window (exit code $($App.ExitCode))" }
+        $App.MainWindowHandle -ne 0
+    } 'App did not show its main window' 10000
+    $App.MainWindowHandle
+}
+function Get-PopupWindow([int]$AppId) {
+    $popup = [IntPtr]::Zero
+    while ($true) {
+        $popup = [NativeUiCheck]::FindWindowEx(0,$popup,'#32768',$null)
+        if ($popup -eq 0) { return [IntPtr]::Zero }
+        [uint32]$ownerId = 0
+        $null = [NativeUiCheck]::GetWindowThreadProcessId($popup,[ref]$ownerId)
+        if ($ownerId -eq $AppId -and [NativeUiCheck]::IsWindowVisible($popup)) { return $popup }
+    }
+}
+function Require-MenuItems([IntPtr]$Menu, [int[]]$Ids, [int]$Selected) {
+    Require ([NativeUiCheck]::GetMenuItemCount($Menu) -eq $Ids.Count) "Wrong number of menu items for commands $Ids"
+    for ($index = 0; $index -lt $Ids.Count; $index++) {
+        $id = $Ids[$index]
+        Require ([NativeUiCheck]::GetMenuItemID($Menu,$index) -eq $id) "Menu item $index must expose command $id"
+        $state = [NativeUiCheck]::GetMenuState($Menu,$id,0)
+        Require (($state -band 3) -eq 0) "Menu command $id must be enabled"
+        Require ((($state -band 8) -ne 0) -eq ($id -eq $Selected)) "Menu command $id has the wrong checkmark (expected selected command $Selected)"
+    }
+}
+function Require-SettingsMenu([Diagnostics.Process]$App, [IntPtr]$WindowHandle, [int]$Mode, [int]$Idle, [int]$Repeat, [int]$Direction, [bool]$Transparent) {
+    $gear = [NativeUiCheck]::GetDlgItem($WindowHandle,117)
+    if ($gear -eq 0 -or ![NativeUiCheck]::PostMessage($gear,0xF5,0,0)) { throw 'Could not activate the settings gear' }
+    try {
+        Wait-Ui { (Get-PopupWindow $App.Id) -ne 0 } 'Settings gear did not open a native popup menu'
+        $popup = Get-PopupWindow $App.Id
+        # MN_GETHMENU retrieves the menu belonging to this popup window.
+        $menu = [NativeUiCheck]::SendMessage($popup,0x1E1,0,0)
+        Require ($menu -ne 0) 'Could not inspect the native settings menu'
+        Require ([NativeUiCheck]::GetMenuItemCount($menu) -eq 5) 'Settings menu must expose four submenus and the transparency toggle'
+        Require-MenuItems ([NativeUiCheck]::GetSubMenu($menu,0)) @(601,602) $Mode
+        Require-MenuItems ([NativeUiCheck]::GetSubMenu($menu,1)) @(201,203,205,210) $Idle
+        Require-MenuItems ([NativeUiCheck]::GetSubMenu($menu,2)) @(230,260,320,500) $Repeat
+        Require-MenuItems ([NativeUiCheck]::GetSubMenu($menu,3)) @(604,605,606,607) $Direction
+        Require ([NativeUiCheck]::GetMenuItemID($menu,4) -eq 603) 'Transparency toggle is missing from the settings menu'
+        $state = [NativeUiCheck]::GetMenuState($menu,603,0)
+        Require (($state -band 3) -eq 0 -and ((($state -band 8) -ne 0) -eq $Transparent)) 'Transparency menu item has the wrong state'
+    } finally {
+        # WM_CANCELMODE dismisses this app's menu without sending desktop input.
+        $null = [NativeUiCheck]::PostMessage($WindowHandle,0x1F,0,0)
+        Wait-Ui { (Get-PopupWindow $App.Id) -eq 0 } 'Settings popup did not close'
+    }
+}
 function Text([IntPtr]$Handle) {
     $buffer = [Text.StringBuilder]::new(256)
     $null = [NativeUiCheck]::ReadText($Handle,0xD,$buffer.Capacity,$buffer)
@@ -33,20 +117,21 @@ function Click([IntPtr]$Handle) { $null = [NativeUiCheck]::SendMessage($Handle,0
 function F10 {
     [NativeUiCheck]::keybd_event(0x79,0,0,[UIntPtr]::Zero)
     [NativeUiCheck]::keybd_event(0x79,0,2,[UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 150
 }
-$previousLocalAppData = $env:LOCALAPPDATA
+$executablePath = (Resolve-Path -LiteralPath $Executable).Path
 $settingsTestDir = Join-Path ([IO.Path]::GetTempPath()) ("AzuSanpo-ui-check-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $settingsTestDir | Out-Null
-$env:LOCALAPPDATA = $settingsTestDir
-try { $process = Start-Process -FilePath (Resolve-Path -LiteralPath $Executable).Path -PassThru }
-finally { $env:LOCALAPPDATA = $previousLocalAppData }
+function Start-UiApp {
+    $start = [Diagnostics.ProcessStartInfo]::new($executablePath)
+    $start.UseShellExecute = $false
+    $start.EnvironmentVariables['LOCALAPPDATA'] = $settingsTestDir
+    [Diagnostics.Process]::Start($start)
+}
+$process = $null
 $failed = $true
 try {
-    Require ($process.WaitForInputIdle(10000)) 'App did not initialize'
-    $process.Refresh()
-    $window = $process.MainWindowHandle
-    Require ($window -ne 0) 'No main window'
+    $process = Start-UiApp
+    $window = Get-AppWindow $process
     Require ((Text $window) -eq 'AZu Sanpo') 'Window title differs'
     Require (([NativeUiCheck]::GetWindowLong($window,-20) -band 8) -ne 0) 'Window is not topmost'
     Require (([NativeUiCheck]::GetWindowLong($window,-16) -band 0x70000) -eq 0) 'Window allows resize/minimize/maximize'
@@ -122,6 +207,7 @@ try {
             $bitmap.Save($imagePath,[Drawing.Imaging.ImageFormat]::Png)
         } finally { $bitmap.Dispose() }
     }
+    Require-SettingsMenu $process $window 601 203 260 604 $false
     $null = [NativeUiCheck]::SendMessage($window,0x111,603,0)
     Require (([NativeUiCheck]::GetWindowLong($window,-20) -band 0x80000) -ne 0) 'Transparent background mode was not enabled'
     [uint32]$key = 0; [byte]$alpha = 0; [uint32]$flags = 0
@@ -135,8 +221,15 @@ try {
     $null = [NativeUiCheck]::SendMessage($window,0x111,203,0)
     $null = [NativeUiCheck]::SendMessage($window,0x111,320,0)
     $null = [NativeUiCheck]::SendMessage($window,0x111,602,0)
-    $settingsText = Get-Content (Join-Path $settingsTestDir 'AZuSanpo/settings.conf') -Raw
-    Require ($settingsText -match 'repeat_seconds=120' -and $settingsText -match 'mode=random') 'Settings were not saved'
+    $settingsFile = Join-Path $settingsTestDir 'AZuSanpo/settings.conf'
+    $directions = [ordered]@{ bottom_left = 605; top_right = 606; top_left = 604; bottom_right = 607 }
+    foreach ($direction in $directions.Keys) {
+        $null = [NativeUiCheck]::SendMessage($window,0x111,$directions[$direction],0)
+        Require ((Get-Content -LiteralPath $settingsFile) -contains "direction=$direction") "Direction $direction was not saved"
+        Require-SettingsMenu $process $window 602 203 320 $directions[$direction] $false
+    }
+    $settingsLines = Get-Content -LiteralPath $settingsFile
+    Require ($settingsLines -contains 'repeat_seconds=120' -and $settingsLines -contains 'mode=random') 'Interval or movement mode was not saved'
     Require ((Text $button) -eq 'Start (F10)' -and (Text $hours) -eq '3' -and (Text $label) -eq 'Stop after') 'Background toggle changed monitoring or duration state'
     $minuteSpinner = [NativeUiCheck]::GetDlgItem($window,106)
     $secondSpinner = [NativeUiCheck]::GetDlgItem($window,107)
@@ -163,8 +256,7 @@ try {
     $null = [NativeUiCheck]::WriteText($minutes,0xC,0,'0')
     $null = [NativeUiCheck]::WriteText($seconds,0xC,0,'1')
     Click $check
-    Start-Sleep -Milliseconds 2200
-    Require ((Text $label) -eq 'Stop done') "Countdown must expire even before Start; actual='$(Text $label)', minutes='$(Text $minutes)', seconds='$(Text $seconds)'"
+    Wait-Ui { (Text $label) -eq 'Stop done' } 'One-second countdown did not expire before Start' 2500
     Click $button
     Require ((Text $button) -eq 'Stop (F10)' -and (Text $label) -ne 'Stop done') 'Start did not reset countdown'
     Click $button
@@ -173,39 +265,37 @@ try {
     Require ((Text $label) -eq 'Set > 00:00') 'Zero duration differs'
     Click $check
     Require ((Text $label) -eq 'Stop after') 'Disabling countdown differs'
-    # Focus stays with the calling shell, so this also tests global registration.
+    # Inject the key instead of sending WM_HOTKEY, exercising OS registration.
     F10
-    Require ((Text $button) -eq 'Stop (F10)') 'Global F10 did not start'
+    Wait-Ui { (Text $button) -eq 'Stop (F10)' } 'Global F10 did not start'
     F10
-    Require ((Text $button) -eq 'Start (F10)') 'Global F10 did not stop'
+    Wait-Ui { (Text $button) -eq 'Start (F10)' } 'Global F10 did not stop'
     $null = [NativeUiCheck]::SendMessage($window,0x111,205,0)
     $null = [NativeUiCheck]::SendMessage($window,0x111,603,0)
     $null = $process.CloseMainWindow()
     Require ($process.WaitForExit(5000)) 'Window did not close before settings reload'
     $process.Dispose()
-    $env:LOCALAPPDATA = $settingsTestDir
-    try { $process = Start-Process -FilePath (Resolve-Path -LiteralPath $Executable).Path -PassThru }
-    finally { $env:LOCALAPPDATA = $previousLocalAppData }
-    Require ($process.WaitForInputIdle(10000)) 'App did not reopen with saved settings'
-    $process.Refresh()
-    $window = $process.MainWindowHandle
+    $process = $null
+    $process = Start-UiApp
+    $window = Get-AppWindow $process
     Require ((Text ([NativeUiCheck]::GetDlgItem($window,116))) -eq 'In 05:00') 'Saved idle time was not restored'
     Require (([NativeUiCheck]::GetWindowLong($window,-20) -band 0x80000) -ne 0) 'Saved transparency was not restored'
-    $settingsText = Get-Content (Join-Path $settingsTestDir 'AZuSanpo/settings.conf') -Raw
-    Require ($settingsText -match 'repeat_seconds=120' -and $settingsText -match 'mode=random') 'Saved interval or mode was not restored'
-    'PASS three-row window, settings gear, saved options, transparency, Start/Stop, countdown, global F10'
+    Require-SettingsMenu $process $window 602 205 320 607 $true
     $failed = $false
 } finally {
-    if (!$process.HasExited) {
+    $forcedShutdown = $false
+    if ($process -and !$process.HasExited) {
         $null = $process.CloseMainWindow()
         if (!$process.WaitForExit(5000)) {
             $process.Kill()
-            if (!$failed) { throw 'Window did not shut down normally' }
+            $forcedShutdown = $true
         }
     }
-    $process.Dispose()
+    if ($process) { $process.Dispose() }
     $testRoot = [IO.Path]::GetFullPath($settingsTestDir)
     if ($testRoot.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force
     }
+    if ($forcedShutdown -and !$failed) { throw 'Window did not shut down normally' }
 }
+'PASS three-row window, native settings menu and all four direction checkmarks, settings reload, transparency, Start/Stop, countdown, global F10'

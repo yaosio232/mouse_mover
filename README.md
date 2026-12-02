@@ -24,7 +24,7 @@ Download `MouseMoverApp.exe` from [Releases](https://github.com/yaosio232/mouse_
 ## Additional features
 
 - **Stop after** is an independent stop timer. Enabling it or changing the duration restarts the countdown immediately; pressing Start also restarts it. When it expires, the app displays Stop done and stops completely. It is disabled by default, with a preset of 3 hours / 0 minutes / 0 seconds.
-- The gear opens settings for idle time (1/3/5/10 minutes), repeat interval (30/60/120/300 seconds), background transparency, and writing or random movement. Random mode moves to 3–5 positions before clicking the screen center. Settings are saved locally and restored on launch.
+- The gear opens settings for idle time (1/3/5/10 minutes), repeat interval (30/60/120/300 seconds), background transparency, writing or random movement, and the random movement quadrant. Random mode moves slowly among 3–5 positions in a small area near the center of the selected screen quadrant, then clicks there. Settings are saved locally and restored on launch.
 - Transparent mode uses outlined floating text; see [dark](docs/ui-transparent-dark.png) and [light](docs/ui-transparent-light.png) backdrop checks.
 - Closing the window stops the app. There is no background service or network functionality.
 
@@ -65,7 +65,7 @@ The publish directory `artifacts/release` contains `MouseMoverApp.exe` and Engli
 ### 額外功能
 
 - **Stop after** 是獨立的停止倒數；勾選／修改時長立即重新計時，Start 時也重新計時，到期顯示 Stop done 並完全停止。預設未勾選，3 小時／0 分鐘／0 秒。
-- 齒輪可設定閒置時間（1／3／5／10 分鐘）、每輪間隔（30／60／120／300 秒）、透明背景，以及寫字或隨機滑動。隨機模式每輪滑到 3–5 個位置，最後在螢幕中心點一下；設定會儲存在本機並於下次啟動時載入。
+- 齒輪可設定閒置時間（1／3／5／10 分鐘）、每輪間隔（30／60／120／300 秒）、透明背景、寫字或隨機滑動，以及隨機滑動的螢幕象限。隨機模式會在所選象限中央附近的小範圍內慢速滑動 3–5 個位置，並在最後位置點一下；設定會儲存在本機並於下次啟動時載入。
 - 關閉視窗即停止；沒有背景服務或網路功能。
 
 ### 建置與發佈
